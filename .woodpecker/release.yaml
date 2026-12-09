@@ -1,0 +1,61 @@
+# Publishes the Cargo.toml version to crates.io when crates.io lacks it, then tags it and creates the GitHub
+# release, on each push to main. Replaces .github/workflows/ci.yml's `release` job.
+#
+# The GitHub job published through crates.io trusted publishing (an OIDC exchange) and tagged with GITHUB_TOKEN; a
+# Woodpecker pipeline has neither. Four steps, each seeing only what it needs:
+#   plan             no secret: Cargo.toml version, and crates.io's answer (404 means publish).
+#   verify package   no secret: `cargo package --locked` builds the packaged crate, so no build script of a
+#                    dependency runs next to a token.
+#   publish          `crates_io_token` (repo-level, events push and manual) as CARGO_REGISTRY_TOKEN, and nothing
+#                    else: `cargo publish --no-verify`.
+#   github release   `release_token` (org-level fine-grained PAT): gh creates the tag and the release with the
+#                    CHANGELOG.md section as notes, unless the release exists.
+# The release step runs on every push, not only after a publish, so a run that published and then failed to tag is
+# repaired by re-running the pipeline: every step is idempotent. A manual run on main with PUBLISH_ONLY=1 does
+# the same on demand (the version published is always the one in Cargo.toml on main).
+#
+# A manual run with DRY_RUN=1, on any branch, runs `cargo publish --dry-run` (cargo does not check the token on a
+# dry run, only that it is set) and checks the write access of release_token with `git push --dry-run`; it
+# uploads, pushes and creates nothing.
+#
+# Woodpecker runs the workflows of a commit in parallel: depends_on keeps a red tree from being published (the old
+# `release` job had `needs: check`). The old job's `github.repository == 'spare-cycles/graven-rs'` guard (forks
+# run the checks only) is gone: secrets are not given to a fork's pipelines.
+when:
+  - event: push
+    branch: main
+  - event: manual
+
+depends_on: [check]
+
+variables:
+  - &rust_image "rust:1-bookworm"
+
+steps:
+  - name: plan
+    image: *rust_image
+    commands:
+      - bash .woodpecker/scripts/release-plan.sh
+
+  - name: verify package
+    image: *rust_image
+    commands:
+      - |-
+        set -eu
+        if [ "$(cat .ci/publish)" = true ]; then cargo package --locked; else echo "nothing to publish"; fi
+
+  - name: publish
+    image: *rust_image
+    environment:
+      CARGO_REGISTRY_TOKEN:
+        from_secret: crates_io_token
+    commands:
+      - bash .woodpecker/scripts/crates-publish.sh
+
+  - name: github release
+    image: *rust_image
+    environment:
+      GH_TOKEN:
+        from_secret: release_token
+    commands:
+      - bash .woodpecker/scripts/github-release.sh

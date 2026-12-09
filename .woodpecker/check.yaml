@@ -1,0 +1,19 @@
+# The gate on every pull request and on each push to main: rustfmt, clippy, rustdoc, the test suite and a
+# packaging check. Replaces .github/workflows/ci.yml's `check` job.
+#
+# What differs from the GitHub job: the rust image ships neither rustfmt/clippy nor nextest, so check.sh adds the
+# components and installs cargo-nextest from its pinned release tarball (sha256-checked) instead of taiki-e/install-action;
+# there is no Swatinem/rust-cache (every step is a fresh container, no cache volume on the agents); and the gates run
+# in one step, each after the previous one failed too, so one run reports every failure (components and nextest
+# live in the container, so they cannot be shared between steps).
+when:
+  - event: pull_request
+  - event: push
+    branch: main
+  - event: manual
+
+steps:
+  - name: gates
+    image: rust:1-bookworm
+    commands:
+      - bash .woodpecker/scripts/check.sh
